@@ -13,6 +13,10 @@
  #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
 using namespace fxtend;
 
 using namespace fxtest;
@@ -187,8 +191,29 @@ TEST_CASE ("Render the editor to PNG files", "[.snapshot]")
 
         while (juce::Time::getMillisecondCounter() < end)
             CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.02, true);
-       #else
+       #elif JUCE_WINDOWS
+        // The same slice of run loop, in the form this system has it: work
+        // through this thread's message queue until the time is up.
+        const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) milliseconds;
+
+        while (juce::Time::getMillisecondCounter() < end)
+        {
+            MSG message;
+
+            if (::PeekMessage (&message, nullptr, 0, 0, PM_REMOVE))
+            {
+                ::TranslateMessage (&message);
+                ::DispatchMessage (&message);
+            }
+            else
+            {
+                juce::Thread::sleep (1);
+            }
+        }
+       #elif JUCE_MODAL_LOOPS_PERMITTED
         juce::MessageManager::getInstance()->runDispatchLoopUntil (milliseconds);
+       #else
+        juce::Thread::sleep (milliseconds);
        #endif
     };
 

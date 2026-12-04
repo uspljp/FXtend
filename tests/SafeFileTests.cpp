@@ -884,7 +884,17 @@ TEST_CASE ("A move by a second name reports what is really there when the first 
         // (Only where there are hard links: exFAT and FAT have none, and take the third way.)
         const auto probe = storage.root.getChildFile ("probe.txt");
 
+       #if JUCE_WINDOWS
+        const auto widePath = [] (const juce::File& file)
+        {
+            const auto utf16 = file.getFullPathName().toUTF16();
+            return std::wstring (reinterpret_cast<const wchar_t*> (utf16.getAddress()));
+        };
+
+        if (::CreateHardLinkW (widePath (probe).c_str(), widePath (from).c_str(), nullptr) == 0)
+       #else
         if (::link (from.getFullPathName().toRawUTF8(), probe.getFullPathName().toRawUTF8()) != 0)
+       #endif
         {
             WARN ("this disk has no hard links: not checked here");
             return;

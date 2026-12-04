@@ -16,6 +16,7 @@
 
 #if JUCE_WINDOWS
  #include <malloc.h>
+ #include <windows.h>
 #else
  #include <pthread.h>
 #endif
