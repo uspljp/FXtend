@@ -14,7 +14,11 @@
 #include <thread>
 #include <vector>
 
-#include <pthread.h>
+#if JUCE_WINDOWS
+ #include <malloc.h>
+#else
+ #include <pthread.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // Counts what the watched thread does to the heap while an AllocationWatch is alive.
@@ -45,15 +49,32 @@ extern "C" void (*malloc_logger) (uint32_t type, uintptr_t arg1, uintptr_t arg2,
 
 namespace
 {
+    // The watched thread's identity, in the form the system gives it. What
+    // matters is that asking for your own costs nothing: no allocation, no
+    // lock, no first touch of anything (see the note above). On Windows
+    // that is the thread id; elsewhere, the pthread handle.
+
+   #if JUCE_WINDOWS
+    using WatchedThread = DWORD;
+
+    WatchedThread thisThread() noexcept                 { return ::GetCurrentThreadId(); }
+    bool isThisThread (WatchedThread thread) noexcept   { return thread == ::GetCurrentThreadId(); }
+   #else
+    using WatchedThread = pthread_t;
+
+    WatchedThread thisThread() noexcept                 { return ::pthread_self(); }
+    bool isThisThread (WatchedThread thread) noexcept   { return ::pthread_equal (thread, ::pthread_self()) != 0; }
+   #endif
+
     std::atomic<bool> watchingAThread { false };
-    std::atomic<pthread_t> watchedThread {};
+    std::atomic<WatchedThread> watchedThread {};
     std::atomic<int> watchedAllocations { 0 };
 
     /** Whether the calling thread is the watched one. Allocates nothing and touches no thread_local. */
     bool onWatchedThread() noexcept
     {
         return watchingAThread.load (std::memory_order_acquire)
-            && pthread_equal (watchedThread.load (std::memory_order_relaxed), pthread_self()) != 0;
+            && isThisThread (watchedThread.load (std::memory_order_relaxed));
     }
 
     void* allocate (std::size_t size)
@@ -74,10 +95,28 @@ namespace
 
         void* memory = nullptr;
 
+       #if JUCE_WINDOWS
+        memory = ::_aligned_malloc (size > 0 ? size : 1, std::max (sizeof (void*), (std::size_t) alignment));
+
+        if (memory == nullptr)
+            throw std::bad_alloc();
+       #else
         if (posix_memalign (&memory, std::max (sizeof (void*), (std::size_t) alignment), size > 0 ? size : 1) != 0)
             throw std::bad_alloc();
+       #endif
 
         return memory;
+    }
+
+    /** Frees what allocateAligned made. On Windows the aligned allocation
+        has its own free, and its memory must not meet the plain one. */
+    void freeAligned (void* memory) noexcept
+    {
+       #if JUCE_WINDOWS
+        ::_aligned_free (memory);
+       #else
+        std::free (memory);
+       #endif
     }
 
    #if JUCE_MAC
@@ -102,7 +141,7 @@ namespace
             malloc_logger = countHeapEvent;
            #endif
 
-            watchedThread.store (pthread_self(), std::memory_order_relaxed);
+            watchedThread.store (thisThread(), std::memory_order_relaxed);
             watchingAThread.store (true, std::memory_order_release);
         }
 
@@ -140,10 +179,10 @@ void operator delete (void* memory) noexcept                            { std::f
 void operator delete[] (void* memory) noexcept                          { std::free (memory); }
 void operator delete (void* memory, std::size_t) noexcept               { std::free (memory); }
 void operator delete[] (void* memory, std::size_t) noexcept             { std::free (memory); }
-void operator delete (void* memory, std::align_val_t) noexcept          { std::free (memory); }
-void operator delete[] (void* memory, std::align_val_t) noexcept        { std::free (memory); }
-void operator delete (void* memory, std::size_t, std::align_val_t) noexcept    { std::free (memory); }
-void operator delete[] (void* memory, std::size_t, std::align_val_t) noexcept  { std::free (memory); }
+void operator delete (void* memory, std::align_val_t) noexcept          { freeAligned (memory); }
+void operator delete[] (void* memory, std::align_val_t) noexcept        { freeAligned (memory); }
+void operator delete (void* memory, std::size_t, std::align_val_t) noexcept    { freeAligned (memory); }
+void operator delete[] (void* memory, std::size_t, std::align_val_t) noexcept  { freeAligned (memory); }
 
 using namespace fxtend;
 using namespace fxtest;

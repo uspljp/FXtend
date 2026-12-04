@@ -7,15 +7,20 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <cstdlib>
-#include <fcntl.h>
 #include <map>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <vector>
 
-extern char** environ;
+#if JUCE_WINDOWS
+ #include <windows.h>
+#else
+ #include <fcntl.h>
+ #include <signal.h>
+ #include <spawn.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+
+ extern char** environ;
+#endif
 
 namespace fxtest
 {
@@ -69,13 +74,75 @@ inline float markOf (fxtend::PresetManager& manager, const juce::String& name)
 
     Started with posix_spawn rather than fork: a forked copy of a program with
     several threads can hang before it gets as far as running anything, and
-    these tests are about what the child does, not whether it starts. */
+    these tests are about what the child does, not whether it starts. On
+    Windows the child is started with CreateProcess instead, and what it is
+    to do is put in this process's environment just before the start (a
+    child inherits the environment as it stands at that moment) and taken
+    away again straight after. */
 struct ChildProcess
 {
     ChildProcess (const juce::String& operation, const juce::File& folder, const juce::StringPairArray& settings = {})
     {
         result = folder.getSiblingFile ("child-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()) + ".txt");
 
+       #if JUCE_WINDOWS
+        juce::StringPairArray variables;
+        variables.set ("OP", operation);
+        variables.set ("FOLDER", folder.getFullPathName());
+        variables.set ("RESULT", result.getFullPathName());
+
+        for (const auto& key : settings.getAllKeys())
+            variables.set (key, settings[key]);
+
+        const auto wide = [] (const juce::String& text)
+        {
+            const auto utf16 = text.toUTF16();
+            return std::wstring (reinterpret_cast<const wchar_t*> (utf16.getAddress()));
+        };
+
+        for (const auto& key : variables.getAllKeys())
+            ::SetEnvironmentVariableW (wide ("FXTEND_CHILD_" + key).c_str(), wide (variables[key]).c_str());
+
+        const auto program = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
+
+        std::wstring commandLine = L"\"" + wide (program) + L"\" \"[.child]\"";
+
+        // Nothing of the child's output is wanted here.
+        SECURITY_ATTRIBUTES security {};
+        security.nLength = (DWORD) sizeof (security);
+        security.bInheritHandle = TRUE;
+
+        const auto nullOutput = ::CreateFileW (L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr);
+        const auto nullInput = ::CreateFileW (L"NUL", GENERIC_READ, FILE_SHARE_READ, &security, OPEN_EXISTING, 0, nullptr);
+
+        STARTUPINFOW startup {};
+        startup.cb = sizeof (startup);
+        startup.dwFlags = STARTF_USESTDHANDLES;
+        startup.hStdOutput = nullOutput;
+        startup.hStdError = nullOutput;
+        startup.hStdInput = nullInput;
+
+        PROCESS_INFORMATION info {};
+
+        const auto started = ::CreateProcessW (nullptr, commandLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &info);
+
+        for (const auto& key : variables.getAllKeys())
+            ::SetEnvironmentVariableW (wide ("FXTEND_CHILD_" + key).c_str(), nullptr);
+
+        if (nullOutput != INVALID_HANDLE_VALUE)
+            ::CloseHandle (nullOutput);
+
+        if (nullInput != INVALID_HANDLE_VALUE)
+            ::CloseHandle (nullInput);
+
+        REQUIRE (started != 0);
+
+        if (started != 0)
+        {
+            process = info.hProcess;
+            ::CloseHandle (info.hThread);
+        }
+       #else
         // The child's environment: this one's, plus what it is asked to do.
         juce::StringArray environment;
 
@@ -110,6 +177,7 @@ struct ChildProcess
         const int error = posix_spawn (&pid, program.toRawUTF8(), &actions, nullptr, arguments, environmentPointers.data());
         posix_spawn_file_actions_destroy (&actions);
         REQUIRE (error == 0);
+       #endif
     }
 
     ~ChildProcess()
@@ -118,20 +186,44 @@ struct ChildProcess
         result.deleteFile();
     }
 
-    /** Ends the child at once (SIGKILL): it gets no chance to tidy up. */
+    /** Ends the child at once: it gets no chance to tidy up. */
     void kill()
     {
+       #if JUCE_WINDOWS
+        if (process != nullptr)
+        {
+            ::TerminateProcess (process, 1);
+            waitForExit (10000);
+        }
+       #else
         if (pid > 0)
         {
             ::kill (pid, SIGKILL);
             waitForExit (10000);
         }
+       #endif
     }
 
     bool waitForExit (int timeoutMilliseconds)
     {
         const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMilliseconds;
 
+       #if JUCE_WINDOWS
+        while (process != nullptr)
+        {
+            if (::WaitForSingleObject (process, 0) == WAIT_OBJECT_0)
+            {
+                ::CloseHandle (process);
+                process = nullptr;
+            }
+            else if (juce::Time::getMillisecondCounter() >= deadline)
+                return false;
+            else
+                juce::Thread::sleep (5);
+        }
+
+        return true;
+       #else
         while (pid > 0)
         {
             int status = 0;
@@ -145,6 +237,7 @@ struct ChildProcess
         }
 
         return true;
+       #endif
     }
 
     /** What the child wrote when it had done its work ("done", "failed: ..."). */
@@ -170,7 +263,11 @@ struct ChildProcess
         return false;
     }
 
+   #if JUCE_WINDOWS
+    HANDLE process = nullptr;
+   #else
     pid_t pid = -1;
+   #endif
     juce::File result;
 };
 

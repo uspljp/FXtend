@@ -9,7 +9,9 @@
 
 #include <cstdlib>
 
-#include <CoreFoundation/CoreFoundation.h>
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 using namespace fxtend;
 
@@ -180,10 +182,14 @@ TEST_CASE ("Render the editor to PNG files", "[.snapshot]")
     // Let timers and the background preview render run before each picture.
     const auto pump = [] (int milliseconds)
     {
+       #if JUCE_MAC
         const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) milliseconds;
 
         while (juce::Time::getMillisecondCounter() < end)
             CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.02, true);
+       #else
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (milliseconds);
+       #endif
     };
 
     pump (1200);
