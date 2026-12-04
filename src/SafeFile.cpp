@@ -369,6 +369,33 @@ namespace
     }
 
 
+   #if JUCE_WINDOWS
+    // A lock file of the target's own name, for publishReplacing: opened (or
+    // created) here, locked there, and removed again when the publish is
+    // over. The same shape FolderLock already uses for a whole folder.
+    int sysOpenLockFile (const juce::File& file)
+    {
+        const auto handle = ::CreateFileW (widePath (file), GENERIC_READ | GENERIC_WRITE,
+                                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+        if (handle == INVALID_HANDLE_VALUE)
+        {
+            errno = errnoFromWinError (::GetLastError());
+
+            return -1;
+        }
+
+        const int descriptor = ::_open_osfhandle ((intptr_t) handle, _O_RDWR);
+
+        if (descriptor < 0)
+            ::CloseHandle (handle);
+
+        return descriptor;
+
+    }
+   #endif
+
     int sysOpenReadWriteCreate (const juce::File& file)
     {
        #if JUCE_WINDOWS
@@ -1306,10 +1333,31 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
                                : PublishResult { Status::failed, target.getFileName() + " could not be opened, so it was not replaced." };
 
 
+   #if JUCE_WINDOWS
+    // On this system the lock is taken on a lock file of the target's own
+    // name instead of on the target itself (the shape FolderLock already
+    // uses for a folder): the target has to be closed before the rename -
+    // the open handle itself is what the rename will not cross - and a lock
+    // on the target would have to be let go at that same moment, so the
+    // check and the rename would stop being one held step and two replacers
+    // could both pass the check. The lock file's lock is held across both,
+    // and the file is removed again before returning. If it cannot be
+    // opened, the target itself is locked, as elsewhere.
+    const juce::File lockFile (target.getFullPathName() + ".lock");
+
+    const int lockHandle = sysOpenLockFile (lockFile);
+
+    const int lockTarget = lockHandle >= 0 ? lockHandle : existing;
+
+    bool existingOpen = true;
+   #else
+    const int lockTarget = existing;
+   #endif
+
     PublishResult result;
 
 
-    if (const int error = lockExclusively (existing, lockWaitMilliseconds); error != 0)
+    if (const int error = lockExclusively (lockTarget, lockWaitMilliseconds); error != 0)
     {
         std::fprintf (stderr, "[TEMP-DEBUG] publishReplacing: lock failed, errno=%d\n", error);
         result = { Status::failed, target.getFileName() + (lockIsUnsupported (error) ? " is on a disk without file locks, so it cannot be replaced safely. "
@@ -1344,25 +1392,29 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
         else
         {
            #if JUCE_WINDOWS
-            // The file is closed before the rename: while it is open from
+            // The target is closed before the rename: while it is open from
             // here, the replacing rename is refused (ACCESS_DENIED, every
             // time) - the open handle itself is what the rename will not
-            // cross on this system, locked or not. The identity and stamp
-            // checks above were made under the lock, the rename follows at
-            // once, and nothing is reopened in between. (Where the rename
-            // can cross an open file, the lock stays held across it, as
-            // the design intends.)
-            unlockDescriptor (existing);
+            // cross on this system, locked or not. The lock stays held on
+            // the lock file across the rename, so the identity and stamp
+            // checks above and the rename are still one held step. (Where
+            // the rename can cross an open file, the file itself stays
+            // open and locked across it, as the design intends.)
             sysClose (existing);
+            existingOpen = false;
 
-            if (sysRenameReplacing (temporary, target) == RenameOutcome::done)
+            if (sysRenameReplacing (temporary, target) != RenameOutcome::done)
+            {
+                result = { Status::failed, "The file could not be saved to " + target.getFullPathName() };
+
+            }
+            else
             {
                 published = true;
 
-                return { Status::ok, {} };
-            }
+                result = { Status::ok, {} };
 
-            return { Status::failed, "The file could not be saved to " + target.getFullPathName() };
+            }
            #else
             if (sysRenameReplacing (temporary, target) != RenameOutcome::done)
             {
@@ -1382,9 +1434,27 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
     }
 
 
+   #if JUCE_WINDOWS
+    if (lockHandle >= 0)
+    {
+        unlockDescriptor (lockHandle);
+
+        sysClose (lockHandle);
+
+        sysRemove (lockFile);
+    }
+
+    if (existingOpen)
+    {
+        unlockDescriptor (existing);
+
+        sysClose (existing);
+    }
+   #else
     unlockDescriptor (existing);
 
     sysClose (existing);     // releases the lock
+   #endif
 
     return result;
 
