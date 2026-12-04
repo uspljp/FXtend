@@ -1166,9 +1166,26 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
         return errno == EEXIST ? exists() : cannot();
 
 
+   #if JUCE_WINDOWS
+    // The reserved file's identity, taken while it is open: the file is
+    // closed again before the hook and the rename below (the open handle
+    // itself is what both refuse to cross on this system), so the checks
+    // after that compare against this snapshot, not the descriptor.
+    const auto reservedInfo = infoFromDescriptor (placeholder);
+   #endif
+
     // Is the name still our empty file? (Compared by the file itself, not by
     // its name; and "empty" guards disks that number all empty files alike.)
 
+   #if JUCE_WINDOWS
+    const auto stillOurs = [&to, reservedInfo]
+    {
+        const auto named = infoFromPath (to);
+
+        return sameFile (reservedInfo, named) && named.size == 0 && reservedInfo.size == 0;
+
+    };
+   #else
     const auto stillOurs = [placeholder, &to]
     {
         const auto ours = infoFromDescriptor (placeholder);
@@ -1178,6 +1195,7 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
         return sameFile (ours, named) && named.size == 0 && ours.size == 0;
 
     };
+   #endif
 
 
     // Locked while it stands in for the real file: another FXtend that was
@@ -1190,13 +1208,16 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
 
    #if JUCE_WINDOWS
     // The lock has shown what it can - whether the name was contended when
-    // it was taken. It is let go here: it is mandatory on this system, so
-    // held any longer it would refuse both what the hook below stands for
-    // (another program writing to the file) and the rename itself. The
+    // it was taken - and the file is closed before the hook and the rename:
+    // while it is open from here, another program cannot write to it (the
+    // hook below stands for one) and the replacing rename is refused, the
+    // open handle itself being what neither will cross on this system. The
     // identity check after the hook is the guard, as it is on disks whose
     // locks are not supported at all.
     if (lockError == 0)
         unlockDescriptor (placeholder);
+
+    sysClose (placeholder);
    #endif
 
     if (lockError == 0 || lockIsUnsupported (lockError))
@@ -1223,9 +1244,13 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
         sysRemove (to);
 
 
+   #if JUCE_WINDOWS
+    // (Already closed above, before the hook.)
+   #else
     unlockDescriptor (placeholder);
 
     sysClose (placeholder);
+   #endif
 
     return moved ? PublishResult { Status::ok, {} } : cannot();
 
@@ -1319,15 +1344,26 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
         else
         {
            #if JUCE_WINDOWS
-            // The lock is let go for the rename: a byte-range lock here is
-            // mandatory, not advisory, and held across the rename it refuses
-            // the rename itself (ACCESS_DENIED) - replacing the file counts
-            // as an access to it. The identity and stamp checks above were
-            // made under the lock, and the rename follows at once. (Where
-            // locks are advisory, the lock stays held across the rename.)
+            // The file is closed before the rename: while it is open from
+            // here, the replacing rename is refused (ACCESS_DENIED, every
+            // time) - the open handle itself is what the rename will not
+            // cross on this system, locked or not. The identity and stamp
+            // checks above were made under the lock, the rename follows at
+            // once, and nothing is reopened in between. (Where the rename
+            // can cross an open file, the lock stays held across it, as
+            // the design intends.)
             unlockDescriptor (existing);
-           #endif
+            sysClose (existing);
 
+            if (sysRenameReplacing (temporary, target) == RenameOutcome::done)
+            {
+                published = true;
+
+                return { Status::ok, {} };
+            }
+
+            return { Status::failed, "The file could not be saved to " + target.getFullPathName() };
+           #else
             if (sysRenameReplacing (temporary, target) != RenameOutcome::done)
             {
                 result = { Status::failed, "The file could not be saved to " + target.getFullPathName() };
@@ -1340,7 +1376,7 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
                 result = { Status::ok, {} };
 
             }
-
+           #endif
         }
 
     }
