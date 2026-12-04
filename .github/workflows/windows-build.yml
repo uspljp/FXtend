@@ -1,0 +1,23 @@
+name: Windows Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DFXTEND_BUILD_TESTS=OFF -DFXTEND_COPY_PLUGIN_AFTER_BUILD=OFF
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fxtend-windows
+          path: |
+            build/**/FXtend.vst3
+            build/**/*FXtend*.exe
+          if-no-files-found: warn
