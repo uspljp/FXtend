@@ -1188,6 +1188,16 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
 
     bool moved = false;
 
+   #if JUCE_WINDOWS
+    // The lock has shown what it can - whether the name was contended when
+    // it was taken. It is let go here: it is mandatory on this system, so
+    // held any longer it would refuse both what the hook below stands for
+    // (another program writing to the file) and the rename itself. The
+    // identity check after the hook is the guard, as it is on disks whose
+    // locks are not supported at all.
+    if (lockError == 0)
+        unlockDescriptor (placeholder);
+   #endif
 
     if (lockError == 0 || lockIsUnsupported (lockError))
     {
@@ -1300,7 +1310,7 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
             result = changed();
 
         }
-        else if (fileFaults().failRename.load() || sysRenameReplacing (temporary, target) != RenameOutcome::done)
+        else if (fileFaults().failRename.load())
         {
             std::fprintf (stderr, "[TEMP-DEBUG] publishReplacing: rename failed (failRename=%d)\n", (int) fileFaults().failRename.load());
             result = { Status::failed, "The file could not be saved to " + target.getFullPathName() };
@@ -1308,9 +1318,28 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
         }
         else
         {
-            published = true;
+           #if JUCE_WINDOWS
+            // The lock is let go for the rename: a byte-range lock here is
+            // mandatory, not advisory, and held across the rename it refuses
+            // the rename itself (ACCESS_DENIED) - replacing the file counts
+            // as an access to it. The identity and stamp checks above were
+            // made under the lock, and the rename follows at once. (Where
+            // locks are advisory, the lock stays held across the rename.)
+            unlockDescriptor (existing);
+           #endif
 
-            result = { Status::ok, {} };
+            if (sysRenameReplacing (temporary, target) != RenameOutcome::done)
+            {
+                result = { Status::failed, "The file could not be saved to " + target.getFullPathName() };
+
+            }
+            else
+            {
+                published = true;
+
+                result = { Status::ok, {} };
+
+            }
 
         }
 
