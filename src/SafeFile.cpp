@@ -375,7 +375,7 @@ namespace
     // over. The same shape FolderLock already uses for a whole folder.
     int sysOpenLockFile (const juce::File& file)
     {
-        const auto handle = ::CreateFileW (widePath (file), GENERIC_READ | GENERIC_WRITE,
+        const auto handle = ::CreateFileW (widePath (file).c_str(), GENERIC_READ | GENERIC_WRITE,
                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
