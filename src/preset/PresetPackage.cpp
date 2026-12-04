@@ -100,7 +100,7 @@ juce::Result importPackage (const juce::File& package, const SampleManager& samp
 
         // The size in the zip directory is only a claim: stop reading at the limit.
         juce::MemoryBlock json;
-        stream->readIntoMemoryBlock (json, (ssize_t) (maxPresetBytes + 1));
+        stream->readIntoMemoryBlock (json, (juce::int64) (maxPresetBytes + 1));
 
         if ((juce::int64) json.getSize() > maxPresetBytes)
             return juce::Result::fail ("This is not an FXtend preset package.");
