@@ -517,7 +517,10 @@ namespace
                 return RenameOutcome::unsupported;
 
             if (! isTransientWinError (error) || attempt >= 3)
+            {
+                std::fprintf (stderr, "[TEMP-DEBUG] sysRenameReplacing failed, winError=%lu\n", (unsigned long) error);
                 return RenameOutcome::failed;
+            }
 
             juce::Thread::sleep (15);
 
@@ -555,7 +558,10 @@ namespace
                 return RenameOutcome::unsupported;
 
             if (! isTransientWinError (error) || attempt >= 3)
+            {
+                std::fprintf (stderr, "[TEMP-DEBUG] sysRenameExclusive failed, winError=%lu\n", (unsigned long) error);
                 return RenameOutcome::failed;
+            }
 
             juce::Thread::sleep (15);
 
@@ -600,6 +606,7 @@ namespace
             || error == ERROR_ACCESS_DENIED || error == ERROR_PRIVILEGE_NOT_HELD)
             return RenameOutcome::unsupported;
 
+        std::fprintf (stderr, "[TEMP-DEBUG] sysHardLink failed, winError=%lu\n", (unsigned long) error);
         return RenameOutcome::failed;
 
        #else
@@ -1196,6 +1203,8 @@ PublishResult moveFileAsNew (const juce::File& from, const juce::File& to)
 
     }
 
+    std::fprintf (stderr, "[TEMP-DEBUG] moveFileAsNew tier3: lockError=%d moved=%d\n", lockError, (int) moved);
+
 
     // Nothing was moved: take the reserved name away again - but only if it
     // still is our empty file. Whatever else is there stays.
@@ -1220,6 +1229,8 @@ PublishResult SafeFileWriter::publishAsNew()
 
 
     auto result = moveFileAsNew (temporary, target);
+
+    std::fprintf (stderr, "[TEMP-DEBUG] publishAsNew: status=%d message=%s\n", (int) result.status, result.message.toRawUTF8());
 
     published = result.wasOk();
 
@@ -1265,6 +1276,7 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
 
     if (const int error = lockExclusively (existing, lockWaitMilliseconds); error != 0)
     {
+        std::fprintf (stderr, "[TEMP-DEBUG] publishReplacing: lock failed, errno=%d\n", error);
         result = { Status::failed, target.getFileName() + (lockIsUnsupported (error) ? " is on a disk without file locks, so it cannot be replaced safely. "
                                                                                        "Nothing was changed; save under a new name instead."
                                                                                      : " is in use, so it was not replaced. Nothing was changed.") };
@@ -1279,11 +1291,18 @@ PublishResult SafeFileWriter::publishReplacing (const FileStamp& agreed)
 
         if (! sameFile (locked, named) || stampOf (named) != agreed)
         {
+            std::fprintf (stderr, "[TEMP-DEBUG] publishReplacing: stamp/identity mismatch. sameFile=%d named{dev=%llu ino=%llu size=%lld mtime=%lld.%lld} agreed{dev=%llu ino=%llu size=%lld mtime=%lld.%lld}\n",
+                          (int) sameFile (locked, named),
+                          (unsigned long long) named.device, (unsigned long long) named.inode, (long long) named.size,
+                          (long long) named.modifiedSeconds, (long long) named.modifiedNanoseconds,
+                          (unsigned long long) agreed.device, (unsigned long long) agreed.inode, (long long) agreed.size,
+                          (long long) agreed.modifiedSeconds, (long long) agreed.modifiedNanoseconds);
             result = changed();
 
         }
         else if (fileFaults().failRename.load() || sysRenameReplacing (temporary, target) != RenameOutcome::done)
         {
+            std::fprintf (stderr, "[TEMP-DEBUG] publishReplacing: rename failed (failRename=%d)\n", (int) fileFaults().failRename.load());
             result = { Status::failed, "The file could not be saved to " + target.getFullPathName() };
 
         }
